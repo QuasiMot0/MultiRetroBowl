@@ -9,8 +9,9 @@ const assert = require('node:assert/strict');
 const S = require('../shared/sim.js');
 
 const DT = 1 / 30;
-// longest a phase may last (s): playcall 15, presnap 1, live 12 (+ a play's end), kick 4, result 2.5
-const PHASE_CAP = { playcall: 16, presnap: 1.5, live: 13, kick: 5, result: 3 };
+// longest a phase may last (s): playcall 15, presnap 1, live 30 (a stalled play is whistled at 12, but a
+// runner who keeps moving may go to the 30-second cap) + a play's end, kick 4, result 2.5
+const PHASE_CAP = { playcall: 16, presnap: 1.5, live: 31, kick: 5, result: 3 };
 
 function rng(seed) {
   let a = seed >>> 0;

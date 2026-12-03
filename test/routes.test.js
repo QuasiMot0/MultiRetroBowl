@@ -91,3 +91,22 @@ test('run preview guides the RB to the called lane, then clears past the hole', 
   carry.ball.x = route.points.at(-1).x;
   assert.deepEqual(Sim.routePreview(carry), []);
 });
+
+test('every preview path names its route or assignment for the legend', () => {
+  const g = Sim.createGame({ seed: 5 });
+  const view = Sim.snapshot(g);
+  for (const play of Sim.OFFENSE_PLAYS.concat(Sim.DEFENSE_PLAYS)) {
+    if (play.fourthOnly) continue;
+    const paths = Sim.playPreview(view, play.id);
+    assert.ok(paths.length >= 4, `${play.id} previews each player`);
+    for (const path of paths) {
+      assert.equal(typeof path.label, 'string', `${play.id} ${path.id} has a label`);
+      assert.ok(path.label.length > 0);
+    }
+  }
+  const slant = Sim.playPreview(view, 'slant');
+  assert.deepEqual(slant.filter((p) => p.id === 'WR1' || p.id === 'WR2').map((p) => p.label), ['Slant', 'Slant']);
+  const cbblitz = Sim.playPreview(view, 'cbblitz');
+  assert.equal(cbblitz.find((p) => p.id === 'CB1').label, 'Rush');
+  assert.equal(cbblitz.find((p) => p.id === 'S1').label, 'Covers WR1');
+});

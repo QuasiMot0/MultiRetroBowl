@@ -27,7 +27,11 @@
   // message may carry `at`, the kick-phase elapsed time shown on their screen, and
   // it is honoured if it lies within this window before "now"
   var KICK_LAG_WINDOW = 0.4;
-  var MAX_LIVE = 12;
+  var MAX_LIVE = 12;                // a stalled play is whistled dead after this long
+  // A runner who is still moving downfield is never whistled at MAX_LIVE (that stopped long
+  // runs around the opponent's 10); this hard cap only guards against a play that never ends.
+  var MAX_LIVE_RUN = 30;
+  var RUNNING_SPEED = 2;
   var RUNOFF = 20;
   var BALL_SPEED = 23;
   var PASS_ARC = 0.20;
@@ -41,6 +45,21 @@
   // buys a moment of tackle immunity rather than a free breakaway
   var JUKE_REC = 0.45;
   var JUKE_REC_SPEED = 0.65;
+  // Defender abilities. A dive is a short burst with a longer reach; a miss leaves the
+  // defender on the ground. A jump extends his reach at the catch point of a pass.
+  var DIVE_TIME = 0.38;
+  var DIVE_CD = 2.4;
+  var DIVE_SPEED = 1.4;
+  var DIVE_REACH = 1.75;
+  var DIVE_REC = 0.7;
+  var DIVE_REC_SPEED = 0.4;
+  var JUMP_TIME = 0.5;
+  var JUMP_CD = 1.6;
+  var JUMP_SPEED = 0.7;
+  var JUMP_REACH = 0.9;
+  // The defender you control switches by himself when the ball is thrown or handed
+  // off, but only if a teammate would get to the ball this much sooner (seconds).
+  var AUTO_SWITCH_GAIN = 0.35;
 
   var OFF_IDS = ['QB', 'RB', 'WR1', 'WR2', 'TE', 'OL1', 'OL2'];
   var DEF_IDS = ['DL1', 'DL2', 'LB', 'CB1', 'CB2', 'S1', 'S2'];
@@ -76,14 +95,16 @@
     { id: 'zone', name: 'Zone', category: 'Zone', desc: 'Defenders drop into areas and break on the ball.' },
     { id: 'cover3', name: 'Cover 3', category: 'Zone', desc: 'Three deep zones with two underneath defenders.' },
     { id: 'quarters', name: 'Quarters', category: 'Zone', desc: 'Four deep zones and a linebacker underneath.' },
+    { id: 'prevent', name: 'Prevent', category: 'Zone', desc: 'Everyone drops deep to take away the big play. Short throws and runs are open.' },
     { id: 'blitz', name: 'Blitz', category: 'Blitz', desc: 'LB and a safety rush the QB. Risky man coverage behind.' },
     { id: 'edge', name: 'Edge Blitz', category: 'Blitz', desc: 'A safety rushes from the right while the LB protects the middle.' },
-    { id: 'fire', name: 'Fire Zone', category: 'Blitz', desc: 'Send the linebacker up the middle with zone coverage behind him.' }
+    { id: 'fire', name: 'Fire Zone', category: 'Blitz', desc: 'Send the linebacker up the middle with zone coverage behind him.' },
+    { id: 'cbblitz', name: 'Corner Blitz', category: 'Blitz', desc: 'The left corner comes off the edge. A safety is on WR1 and the other safety is deep. The RB is open.' }
   ];
   var OFF_PLAY_IDS = OFFENSE_PLAYS.map(function (play) { return play.id; });
   var DEF_PLAY_IDS = DEFENSE_PLAYS.map(function (play) { return play.id; });
   var RUNS = { run: { lane: -6, back: -3.4 }, dive: { lane: 0, back: 0 }, sweep: { lane: 11, back: 3.4 } };
-  var RUN_COUNTERS = { zone: 'sweep', cover3: 'dive', quarters: 'sweep', blitz: 'run', fire: 'run' };
+  var RUN_COUNTERS = { zone: 'sweep', cover3: 'dive', quarters: 'sweep', prevent: 'sweep', blitz: 'run', fire: 'run', cbblitz: 'sweep' };
 
   // ---------------------------------------------------------------- helpers
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -125,7 +146,7 @@
     return {
       id: id, side: side, x: 0, y: 0, vx: 0, vy: 0, svx: 0, svy: 0,
       tx: 0, ty: 0, hasTarget: false, targetSpeed: 1,
-      jukeT: 0, jukeCd: 0, recT: 0,
+      jukeT: 0, jukeCd: 0, recT: 0, diveT: 0, diveCd: 0, diveRecT: 0, jumpT: 0, jumpCd: 0,
       job: null, manId: null, zx: 0, zy: 0, zr: 0, deep: false,
       route: null, routeIdx: 0, after: null,
       blockId: null, blockF: 1, engageT: 0, shedAt: 3, freeT: 0, stunT: 0
@@ -229,6 +250,7 @@
       p.vx = p.vy = p.svx = p.svy = 0;
       p.hasTarget = false; p.tx = p.x; p.ty = p.y;
       p.jukeT = 0; p.jukeCd = 0; p.recT = 0;
+      p.diveT = 0; p.diveCd = 0; p.diveRecT = 0; p.jumpT = 0; p.jumpCd = 0;
       p.job = null; p.manId = null; p.route = null; p.routeIdx = 0; p.after = null;
       p.blockId = null; p.blockF = 1; p.engageT = 0; p.freeT = 0; p.stunT = 0;
     });
@@ -302,6 +324,7 @@
     g.handedOff = false;
     g.qbRan = false;
     g.intended = null;
+    g.switchSpot = null;
     g.lastCarrier = 'QB';
     g.carrierT = 0;
     var history = g.defenseHistory[1 - g.possession];
@@ -309,10 +332,42 @@
     history.play = g.defPlay;
     // A familiar call is easier to block. Count only scrimmage snaps, and cap the benefit.
     g.runFamiliarity = RUNS[g.offPlay] ? clamp(history.streak - 2, 0, 2) : 0;
+    rollRunFate(g);
     var b = g.ball;
     b.state = 'held'; b.holder = 'QB'; b.z = 1;
     assignJobs(g);
     emit(g, 'snap');
+  }
+
+  // A run is never guaranteed to gain yardage. Each snap the defense may beat a block
+  // and shoot the gap (a stuff that ends the run near the line), or the line may seal a
+  // crease for a long gain. The call that counters the defense is stuffed less often.
+  var STUFF_BASE = 0.2, STUFF_COUNTER = 0.1, STUFF_PER_REPEAT = 0.07;
+  var CREASE_BASE = 0.08, CREASE_COUNTER = 0.14;
+  var STUFF_SPEED = 1.3, CREASE_SLOW = 0.94, CREASE_RUN = 1.04;
+  function rollRunFate(g) {
+    g.stuffId = null;
+    g.runCrease = false;
+    if (!RUNS[g.offPlay]) return;
+    var counter = RUN_COUNTERS[g.defPlay] === g.offPlay;
+    var stuffP = (counter ? STUFF_COUNTER : STUFF_BASE) + g.runFamiliarity * STUFF_PER_REPEAT;
+    var creaseP = counter ? CREASE_COUNTER : CREASE_BASE;
+    var fate = rand(g), pick = rand(g);
+    if (fate < stuffP) {
+      // the defender who can reach the hole soonest, other than the linemen
+      var L = los(g), best = null, bd = Infinity;
+      DEF_IDS.forEach(function (id) {
+        if (id === 'DL1' || id === 'DL2') return;
+        var job = defenseAssignment(g.defPlay, id, L);
+        var d = P(g, id), dd = dist(d.x, d.y, L, g.runHoleY) / SPEED[id] * (0.85 + pick * 0.3);
+        if (job.job === 'zone' && job.deep) dd *= 1.05;   // a deep defender can still come down in run support
+        if (dd < bd) { bd = dd; best = d; }
+      });
+      if (best) { g.stuffId = best.id; best.freeT = 99; }
+    } else if (fate > 1 - creaseP) {
+      g.runCrease = true;
+      g.runBlock = Math.min(1, g.runBlock + 0.4);
+    }
   }
 
   function enterKick(g, kind) {
@@ -409,9 +464,9 @@
 
   function cpuDefPick(g) {
     var table;
-    if (g.toGo >= 8 && g.down >= 2) table = { man: 16, robber: 8, zone: 22, cover3: 18, quarters: 21, blitz: 5, edge: 5, fire: 5 };
-    else if (g.toGo <= 2) table = { man: 20, robber: 14, zero: 15, zone: 12, cover3: 5, blitz: 15, edge: 10, fire: 9 };
-    else table = { man: 20, robber: 10, zero: 5, zone: 18, cover3: 13, quarters: 9, blitz: 10, edge: 7, fire: 8 };
+    if (g.toGo >= 8 && g.down >= 2) table = { man: 16, robber: 8, zone: 22, cover3: 18, quarters: 21, prevent: 7, blitz: 5, edge: 5, fire: 5, cbblitz: 3 };
+    else if (g.toGo <= 2) table = { man: 20, robber: 14, zero: 15, zone: 12, cover3: 5, blitz: 15, edge: 10, fire: 9, cbblitz: 7 };
+    else table = { man: 20, robber: 10, zero: 5, zone: 18, cover3: 13, quarters: 9, prevent: 2, blitz: 10, edge: 7, fire: 8, cbblitz: 5 };
     return pickWeighted(g, table);
   }
 
@@ -439,7 +494,9 @@
     quarters: { CB1: [16, -18, 8, true], CB2: [16, 18, 8, true], LB: [7, 0, 14], S1: [18, -6, 8, true], S2: [18, 6, 8, true] },
     blitz: { CB1: 'WR1', CB2: 'WR2', LB: 'rush', S1: 'rush', S2: 'TE' },
     edge: { CB1: 'WR1', CB2: 'WR2', LB: [6, 0, 9], S1: [16, -5, 16, true], S2: 'rush' },
-    fire: { CB1: [6, -13, 10], CB2: [6, 13, 10], LB: 'rush', S1: [16, -10, 14, true], S2: [16, 10, 14, true] }
+    fire: { CB1: [6, -13, 10], CB2: [6, 13, 10], LB: 'rush', S1: [16, -10, 14, true], S2: [16, 10, 14, true] },
+    prevent: { CB1: [21, -15, 10, true], CB2: [21, 15, 10, true], LB: [12, 0, 11], S1: [25, -6, 10, true], S2: [25, 6, 10, true] },
+    cbblitz: { CB1: 'rush', CB2: 'WR2', LB: 'TE', S1: 'WR1', S2: [17, 0, 16, true] }
   };
   var DEFENSE_ALIGNMENTS = {
     zone: { CB1: [6.5, -12.5], CB2: [6.5, 12.5] },
@@ -449,7 +506,9 @@
     zero: { LB: [3.5, 0], S1: [5.5, -5], S2: [6, 5] },
     blitz: { LB: [4.75, 1.5], S1: [7.75, -5] },
     edge: { DL2: [1, 2.1], S2: [6, 6] },
-    fire: { LB: [3.5, 0] }
+    fire: { LB: [3.5, 0] },
+    prevent: { CB1: [8, -15], CB2: [8, 15], LB: [7, 0], S1: [17, -5], S2: [17, 5] },
+    cbblitz: { CB1: [3, -11], S1: [8, -10] }
   };
 
   function defenseAssignment(play, id, L) {
@@ -485,6 +544,25 @@
     return { job: 'carry' };
   }
 
+  // A short football name for a route, from its shape, for the play preview legend.
+  function routeLabel(points, kind, L) {
+    if (kind === 'block') return 'Block';
+    if (kind === 'run') return 'Run';
+    var a = points[0], e = points[points.length - 1];
+    var depth = e.x - a.x, lat = e.y - a.y;
+    var inward = lat * (a.y < CY ? 1 : -1);        // + when the route heads for the middle
+    var width = Math.abs(lat);
+    if (a.x < L - 1.5 && depth < 7) return width > 6 ? 'Flat' : 'Check';
+    if (width <= 4) return depth >= 18 ? 'Go' : (depth <= 9 ? 'Hitch' : 'Curl');
+    if (depth <= 8 && width >= 10) return 'Drag';
+    if (inward > 0) {
+      if (width >= depth * 1.2 && depth > 8) return 'Cross';
+      if (width >= depth * 0.7) return depth >= 9 && depth < 18 ? 'In' : 'Slant';
+      return depth >= 18 ? 'Post' : 'In';
+    }
+    return depth >= 18 ? (width <= 7 ? 'Fade' : 'Corner') : (depth <= 9 && width >= 8 ? 'Out' : 'Flat');
+  }
+
   function offensePaths(s, detailed) {
     var play = s.offPlay, L = los(s);
     var pos = formationPositions(s), paths = [];
@@ -509,7 +587,7 @@
         points.push(routePt(defender[0] - 0.9, defender[1]));
         kind = 'block';
       } else return;
-      paths.push({ id: id, kind: kind, points: points });
+      paths.push({ id: id, kind: kind, label: routeLabel(points, kind, L), points: points });
     });
     return paths;
   }
@@ -532,13 +610,17 @@
       var pos = formationPositions({ ballOn: s.ballOn, defPlay: play });
       return DEF_IDS.map(function (id) {
         var start = pos[id], assignment = defenseAssignment(play, id, L);
-        var points = [{ x: start[0], y: start[1] }];
-        if (assignment.job === 'zone') points.push({ x: assignment.zx, y: assignment.zy });
+        var points = [{ x: start[0], y: start[1] }], label;
+        if (assignment.job === 'zone') {
+          points.push({ x: assignment.zx, y: assignment.zy });
+          label = assignment.deep ? 'Deep zone' : (assignment.zx - L > 8 ? 'Hook zone' : 'Short zone');
+        }
         else if (assignment.job === 'man') {
           var receiver = pos[assignment.manId];
           points.push(routePt(receiver[0] + 1, receiver[1] + (receiver[1] < CY ? 0.5 : -0.5)));
-        } else points.push({ x: pos.QB[0], y: pos.QB[1] });
-        return { id: id, kind: assignment.job, points: points, radius: assignment.zr, target: assignment.manId };
+          label = 'Covers ' + assignment.manId;
+        } else { points.push({ x: pos.QB[0], y: pos.QB[1] }); label = 'Rush'; }
+        return { id: id, kind: assignment.job, label: label, points: points, radius: assignment.zr, target: assignment.manId };
       });
     }
     if (OFF_PLAY_IDS.indexOf(play) < 0 || play === 'punt' || play === 'fg') return [];
@@ -702,6 +784,15 @@
     return { x: p.x + 1, y: p.y, m: 0.4, stop: 0.3 };
   }
 
+  function isBlocked(g, d) {
+    if (d.freeT > 0) return false;
+    for (var i = 0; i < 7; i++) {
+      var o = g.players[i];
+      if (o.blockId === d.id && o.stunT <= 0 && pd(o, d) < BLOCK_DIST * 1.5) return true;
+    }
+    return false;
+  }
+
   function blockedBy(g, defId, except) {
     for (var i = 0; i < 7; i++) {
       var o = g.players[i];
@@ -788,6 +879,10 @@
     var carrier = ctx.carrier, ball = g.ball, defHuman = g.humans[1 - g.possession];
     if (defHuman && d.id === g.userDefenderId && d.hasTarget) {
       return { x: d.tx, y: d.ty, m: d.targetSpeed, stop: 0.3, human: true };
+    }
+    if (g.stuffId === d.id && carrier && (carrier.id === 'RB' || !g.handedOff)) {
+      if (!g.handedOff) return { x: ctx.L + 0.3, y: g.runHoleY, m: STUFF_SPEED, stop: 0 };
+      return pursue(d, carrier, 0.3, STUFF_SPEED);
     }
     if (d.id === 'LB' && d.job !== 'rush' && RUNS[g.offPlay] && carrier && !g.handedOff && g.liveT > 0.1 + g.runRead * 0.4) {
       var back = P(g, 'RB');
@@ -1004,6 +1099,25 @@
     }
     g.intended = best ? best.id : null;
     emit(g, 'throw');
+    g.switchSpot = { x: x, y: y };
+  }
+
+  // Hand the human defender to the teammate who reaches (x, y) clearly sooner.
+  // Never switches away from a defender who is already close to the spot. It runs on
+  // the sim tick after the throw, catch or handoff so an input never edits the defense.
+  function autoSwitch(g, x, y) {
+    if (!g.humans[1 - g.possession]) return;
+    var cur = P(g, g.userDefenderId), best = null, bt = Infinity, ct = Infinity;
+    for (var i = 7; i < 14; i++) {
+      var d = g.players[i], t = dist(d.x, d.y, x, y) / SPEED[d.id];
+      if (d === cur) ct = t;
+      else if (isBlocked(g, d)) continue;   // a lineman tied up by his blocker cannot get there
+      if (t < bt) { bt = t; best = d; }
+    }
+    if (!best || best === cur || ct - bt < AUTO_SWITCH_GAIN || dist(cur.x, cur.y, x, y) < 3) return;
+    cur.hasTarget = false;
+    best.hasTarget = false;
+    g.userDefenderId = best.id;
   }
 
   function doJuke(g, p) {
@@ -1018,6 +1132,7 @@
     for (var i = 0; i < 14; i++) {
       var p = g.players[i];
       var d = dist(p.x, p.y, b.tx, b.ty);
+      if (p.side === 'def' && p.jumpT > 0) d = Math.max(0, d - JUMP_REACH);   // leaping defender
       if (d > 1.6) continue;
       if (p.side === 'off') {
         if (!isElig(p)) continue;
@@ -1035,14 +1150,17 @@
       var pressure = clamp((1.6 - dd) / 0.6, 0, 1);
       var leverage = clamp((rd - dd + 0.7) / 1.4, 0, 1);
       var deep = clamp((b.distance - 18) / 24, 0, 1);
+      var leaping = def && def.jumpT > 0;
+      if (leaping) pressure = clamp(pressure + 0.25, 0, 1);   // a well-timed jump contests the catch
       var catchChance = 0.92 - pressure * (0.30 + 0.09 * leverage + 0.055 * deep);
-      var pickChance = pressure * (0.02 + 0.07 * leverage + 0.075 * deep);
+      var pickChance = pressure * (0.02 + 0.07 * leverage + 0.075 * deep) + (leaping ? 0.05 : 0);
       var roll = rand(g);
       if (def && roll < pickChance) return endInterception(g, def);
       if (roll < pickChance + catchChance && rec.y >= 0 && rec.y <= FIELD_W && rec.x <= 120) {
         b.state = 'held'; b.holder = rec.id; b.z = 1;
         rec.hasTarget = false;
         emit(g, 'catch');
+        g.switchSpot = { x: rec.x, y: rec.y };
         return;
       }
     }
@@ -1258,6 +1376,13 @@
         if (p.jukeT <= 0 && offHuman) p.recT = JUKE_REC;
       } else if (p.recT > 0) p.recT = Math.max(0, p.recT - dt);
       if (p.jukeCd > 0) p.jukeCd = Math.max(0, p.jukeCd - dt);
+      if (p.diveT > 0) {
+        p.diveT = Math.max(0, p.diveT - dt);
+        if (p.diveT <= 0) p.diveRecT = DIVE_REC;   // a dive that did not connect leaves him on the ground
+      } else if (p.diveRecT > 0) p.diveRecT = Math.max(0, p.diveRecT - dt);
+      if (p.diveCd > 0) p.diveCd = Math.max(0, p.diveCd - dt);
+      if (p.jumpT > 0) p.jumpT = Math.max(0, p.jumpT - dt);
+      if (p.jumpCd > 0) p.jumpCd = Math.max(0, p.jumpCd - dt);
       if (p.stunT > 0) p.stunT = Math.max(0, p.stunT - dt);
       if (p.freeT > 0) p.freeT = Math.max(0, p.freeT - dt);
     }
@@ -1268,10 +1393,16 @@
       b.holder = 'RB';
       qb.hasTarget = false;
       P(g, 'RB').hasTarget = false;
+      g.switchSpot = { x: P(g, 'RB').x, y: P(g, 'RB').y };
     }
     if (b.state === 'held' && b.holder === 'QB' && qb.x > L + 1) g.qbRan = true;
 
     if (!offHuman && b.state === 'held' && b.holder === 'QB' && !RUNS[g.offPlay] && !g.qbRan) cpuQBThink(g);
+
+    if (g.switchSpot) {
+      autoSwitch(g, g.switchSpot.x, g.switchSpot.y);
+      g.switchSpot = null;
+    }
 
     var carrier = b.state === 'held' ? P(g, b.holder) : null;
     if (carrier && carrier.id !== g.lastCarrier) { g.lastCarrier = carrier.id; g.carrierT = 0; }
@@ -1314,10 +1445,20 @@
       var base = SPEED[p.id] * (br.m == null ? 1 : br.m);
       if (p.jukeT > 0) base *= 1.35;
       else if (p.recT > 0) base *= JUKE_REC_SPEED;
-      if (p.side === 'def') base *= slow[p.id];
+      if (g.runCrease && g.handedOff && carrier && carrier.id === 'RB' && carrier.x < L + 8) {
+        // the line has sealed a crease: the front trails the runner through the hole
+        if (p.side === 'def' && g.stuffId !== p.id) base *= CREASE_SLOW;
+        else if (p === carrier) base *= CREASE_RUN;
+      }
+      if (p.side === 'def') {
+        base *= slow[p.id];
+        if (p.diveT > 0) base *= DIVE_SPEED;
+        else if (p.diveRecT > 0) base *= DIVE_REC_SPEED;
+        if (p.jumpT > 0) base *= JUMP_SPEED;
+      }
       var accelTime = p.side === 'off' ? (br.human ? HUMAN_ACCEL_TIME : 0.30) : (br.human ? DEFENDER_ACCEL_TIME : 0.35);
       var accel = SPEED[p.id] / accelTime;
-      if (p.jukeT > 0) accel *= 2;
+      if (p.jukeT > 0 || p.diveT > 0) accel *= 2;
       steer(p, fin(br.x) ? br.x : p.x, fin(br.y) ? br.y : p.y, base, accel, dt, br.stop || 0);
     }
 
@@ -1400,7 +1541,7 @@
       if (carrier.y < 0 || carrier.y > FIELD_W) return endDown(g, carrier.x, 'oob');
       if (carrier.jukeT <= 0) {
         for (i = 7; i < 14; i++) {
-          if (pd(g.players[i], carrier) < TACKLE_DIST) {
+          if (pd(g.players[i], carrier) < (g.players[i].diveT > 0 ? DIVE_REACH : TACKLE_DIST)) {
             var sack = carrier.id === 'QB' && !g.handedOff && carrier.x < L;
             return endDown(g, carrier.x, sack ? 'sack' : 'tackle');
           }
@@ -1409,7 +1550,8 @@
     }
 
     // safety cutoff
-    if (g.liveT >= MAX_LIVE) {
+    var running = carrier && carrier.vx * carrier.vx + carrier.vy * carrier.vy > RUNNING_SPEED * RUNNING_SPEED;
+    if (g.liveT >= (running ? MAX_LIVE_RUN : MAX_LIVE)) {
       if (b.state === 'air' || !carrier) return endIncomplete(g);
       var sk = carrier.id === 'QB' && !g.handedOff && carrier.x < L;
       return endDown(g, carrier.x, sk ? 'sack' : 'whistle');
@@ -1463,6 +1605,24 @@
         doJuke(g, P(g, b.holder));
         return;
       }
+      case 'dive': {
+        // Burst at the ball carrier. Beaten by a juke, and a miss leaves the defender down.
+        if (isOff || g.phase !== 'live') return;
+        p = P(g, g.userDefenderId);
+        if (!p || b.state !== 'held' || p.diveT > 0 || p.diveCd > 0 || p.diveRecT > 0) return;
+        p.diveT = DIVE_TIME; p.diveCd = DIVE_CD;
+        emit(g, 'dive');
+        return;
+      }
+      case 'jump': {
+        // Leap at the catch point of a pass in the air.
+        if (isOff || g.phase !== 'live') return;
+        p = P(g, g.userDefenderId);
+        if (!p || b.state !== 'air' || p.jumpT > 0 || p.jumpCd > 0 || p.diveRecT > 0) return;
+        p.jumpT = JUMP_TIME; p.jumpCd = JUMP_CD;
+        emit(g, 'jump');
+        return;
+      }
       case 'select': {
         if (isOff || DEF_IDS.indexOf(msg.id) < 0) return;
         if (msg.id === g.userDefenderId) return;
@@ -1505,7 +1665,10 @@
       return {
         id: p.id, side: p.side, x: r2(p.x), y: r2(p.y), vx: r2(p.vx), vy: r2(p.vy),
         carrier: b.state === 'held' && b.holder === p.id,
-        juking: p.jukeT > 0
+        juking: p.jukeT > 0,
+        diving: p.diveT > 0,
+        jumping: p.jumpT > 0,
+        down: p.diveRecT > 0
       };
     });
     var controlled = null;

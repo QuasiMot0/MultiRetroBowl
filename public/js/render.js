@@ -12,6 +12,12 @@
   var VIEW_YARDS = 32;                // target yards visible vertically: the whole formation fits under the HUD
   var BG = '#1b1f2e';
   var ROUTE_COLORS = { WR1: '#ff93d6', WR2: '#80ecff', TE: '#d3b6ff', RB: '#ffe66b' };
+  var DEFENSE_COLORS = { zone: '#7ecbff', man: '#e4b9ff', rush: '#ffb36d' };
+
+  // Color of a play-diagram path: the receiver's tag color on offense, the job's on defense.
+  function pathColor(path, offense) {
+    return (offense ? ROUTE_COLORS[path.id] : DEFENSE_COLORS[path.kind]) || '#fff';
+  }
 
   var TEAMS = [
     { main: '#d8372b', dark: '#8a1c14', pants: '#f0f0f0', ez: '#b02d23', ez2: '#93241b' },
@@ -50,28 +56,22 @@
   function textWidth(str, s) { return str.length ? str.length * 4 * s - s : 0; }
 
   // ---------------------------------------------------------------- pixel sprites
-  var BODY = [
-    '....oooo....',
-    '...oHHHHo...',
-    '..oHHwHHHo..',
-    '..oHHwHHsmo.',
-    '..oHHHHssmo.',
-    '..ohHHHHsmo.',
-    '...oohhoo...',
-    '.oJJJJJJJJo.',
-    'oJJJJJJJJJJo',
-    'osJJJJJJJJso',
-    'osJJJJJJJJso',
-    'osJJJJJJJJso',
-    '.ojjjjjjjjo.',
-    '..pppppppp..'
+  // Players are drawn procedurally from parts (helmet, pads, jersey, arms, legs) so the limbs can
+  // swing through the run cycle. Art is 18x26 pixels, feet on the bottom row, facing right; the
+  // sprite is mirrored for players facing left.
+  var SPR_W = 18, SPR_H = 26;
+  var DECOR_K = 1.5;                  // shadows, the control ring and tags are scaled by this
+  var DRAW_W = SPR_W, DRAW_H = SPR_H;
+  var BALL_DX = 4, BALL_DY = 15;      // where the carried ball sits relative to the feet
+  // Limb joints as [shoulder-or-hip, elbow-or-knee, hand-or-foot] per frame: 0 stand, 1 and 2 the run strides.
+  var POSE = [
+    { armBack: [[5, 9], [4, 12], [5, 15]], armFront: [[12, 9], [13, 12], [12, 15]],
+      legBack: [[7, 17], [7, 21], [7, 25]], legFront: [[11, 17], [11, 21], [11, 25]] },
+    { armBack: [[5, 9], [9, 12], [12, 9]], armFront: [[12, 9], [9, 12], [5, 14]],
+      legBack: [[7, 17], [5, 21], [2, 24]], legFront: [[11, 17], [14, 20], [14, 24]] },
+    { armBack: [[5, 9], [2, 12], [1, 15]], armFront: [[12, 9], [15, 11], [16, 8]],
+      legBack: [[7, 17], [10, 20], [10, 24]], legFront: [[11, 17], [9, 21], [6, 24]] }
   ];
-  var LEGS = [
-    ['..ppp..ppp..', '..kkk..kkk..', '..kkk..kkk..', '..bbbb.bbbb.'],
-    ['.ppp....ppp.', '.kkk....kkk.', 'kkk......kkk', 'bbb.....bbbb'],
-    ['...pppppp...', '...kkkkkk...', '....kkkk....', '....bbbbb...']
-  ];
-  var SPR_W = 12, SPR_H = 18;
   var SKINS = ['#f1c27d', '#c68642', '#8d5524', '#e0ac69', '#a8683a'];
   var ID_INFO = {
     QB: [7, 0], RB: [22, 1], WR1: [11, 2], WR2: [84, 3], TE: [88, 4], OL1: [72, 0], OL2: [65, 2],
@@ -110,22 +110,56 @@
     var info = ID_INFO[id] || [0, 0];
     var cv = makeCanvas(SPR_W, SPR_H);
     var c = cv.getContext('2d');
-    var pal = {
-      o: '#141414', m: '#c9c9c9', w: '#ffffff', b: '#1a1a1a',
-      H: T.main, h: T.dark, J: T.main, j: T.dark, s: SKINS[info[1]], p: T.pants, k: T.dark
-    };
-    var rows = BODY.concat(LEGS[frame]);
-    for (var r = 0; r < rows.length; r++) {
-      for (var x = 0; x < SPR_W; x++) {
-        var ch = rows[r].charAt(x);
-        if (ch === '.') continue;
-        c.fillStyle = pal[ch];
-        c.fillRect(facing > 0 ? x : SPR_W - 1 - x, r, 1, 1);
+    var skin = SKINS[info[1]], OUT = '#141414';
+    var pose = POSE[frame] || POSE[0];
+    // all drawing goes through these so a left-facing sprite is just the mirror image
+    function box(x, y, w, h, color) {
+      c.fillStyle = color;
+      c.fillRect(facing > 0 ? x : SPR_W - x - w, y, w, h);
+    }
+    function boxOut(x, y, w, h, color) { box(x - 1, y - 1, w + 2, h + 2, OUT); box(x, y, w, h, color); }
+    function brush(x, y, t, color) { box(x - ((t - 1) >> 1), y - ((t - 1) >> 1), t, t, color); }
+    function limb(pts, t, colors, outline) {
+      // walk both segments of the limb; colors[0] paints the first segment, colors[1] the second
+      for (var pass = 0; pass < 2; pass++) {
+        for (var seg = 0; seg < 2; seg++) {
+          var x0 = pts[seg][0], y0 = pts[seg][1], x1 = pts[seg + 1][0], y1 = pts[seg + 1][1];
+          var n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+          for (var i = 0; i <= n; i++) {
+            var x = Math.round(x0 + (x1 - x0) * i / n), y = Math.round(y0 + (y1 - y0) * i / n);
+            if (pass === 0) { if (outline) brush(x, y, t + 2, OUT); } else brush(x, y, t, colors[seg]);
+          }
+        }
       }
     }
+    var jersey = T.main, trim = T.dark, pants = T.pants;
+
+    limb(pose.armBack, 2, [trim, skin], true);                      // far arm: dark sleeve, bare forearm
+    limb(pose.legBack, 3, [pants, T.dark], true);                   // far leg
+    box(pose.legBack[2][0] - 1, 24, 3, 2, OUT);                     // far cleat
+    limb(pose.legFront, 3, [pants, T.dark], true);                  // near leg
+    box(pose.legFront[2][0] - 1, 24, 3, 2, OUT);                    // near cleat
+    boxOut(6, 15, 7, 3, pants);                                     // hips and belt
+    boxOut(5, 7, 8, 8, jersey);                                     // jersey
+    box(5, 13, 8, 1, trim);                                         // jersey hem
+    boxOut(4, 7, 10, 2, T.dark);                                    // shoulder pads
+    box(4, 7, 10, 1, jersey);
+    boxOut(6, 1, 7, 6, jersey);                                     // helmet
+    box(6, 4, 7, 1, trim);                                          // helmet stripe
+    box(11, 4, 3, 2, skin);                                         // face
+    box(12, 3, 3, 1, '#c9c9c9');                                    // facemask bars
+    box(13, 4, 1, 3, '#c9c9c9');
+    box(12, 6, 2, 1, '#c9c9c9');
+    limb(pose.armFront, 2, [jersey, skin], true);                   // near arm over the jersey
+    var hand = pose.armFront[2], hand2 = pose.armBack[2];
+    box(hand[0] - 1, hand[1] - 1, 2, 2, skin);
+    box(hand2[0] - 1, hand2[1] - 1, 2, 2, skin);
+    // cleats over the socks
+    box(pose.legBack[2][0] - 1, 24, 3, 2, '#1a1a1a');
+    box(pose.legFront[2][0] - 1, 24, 3, 2, '#1a1a1a');
     if (info[0]) {
       var n = String(info[0]);
-      drawText(c, n, Math.floor((SPR_W - textWidth(n, 1)) / 2), 8, 1, '#ffffff');
+      drawText(c, n, Math.floor((SPR_W - textWidth(n, 1)) / 2), 9, 1, '#ffffff');
     }
     return cv;
   }
@@ -502,7 +536,7 @@
       // shadows
       for (i = 0; i < sorted.length; i++) {
         var sp = sorted[i];
-        lctx.drawImage(IMG_SHADOW, Math.round(sp.x * PPY) + ox - 5, Math.round(sp.y * PPY) + oy - 2);
+        drawScaled(IMG_SHADOW, Math.round(sp.x * PPY) + ox, Math.round(sp.y * PPY) + oy, 5, 2);
       }
       if (ball && ball.state === 'air') {
         lctx.drawImage(IMG_BALL_SH, Math.round(ball.x * PPY) + ox - 3, Math.round(ball.y * PPY) + oy - 1);
@@ -510,7 +544,7 @@
       // control ring
       if (ctrl) {
         var ring = ((now / 180) | 0) % 2 ? IMG_RING_A : IMG_RING_B;
-        lctx.drawImage(ring, Math.round(ctrl.x * PPY) + ox - 7, Math.round(ctrl.y * PPY) + oy - 2);
+        drawScaled(ring, Math.round(ctrl.x * PPY) + ox, Math.round(ctrl.y * PPY) + oy, 7, 2);
       }
       // players
       var offTeam = s.possession === 1 ? 1 : 0;
@@ -530,11 +564,21 @@
         var sx = Math.round(p.x * PPY) + ox, sy = Math.round(p.y * PPY) + oy;
         if (sx < -20 || sx > bufW + 20 || sy < -30 || sy > bufH + 30) continue;
         if (p.juking && ((now / 70) | 0) % 2) lctx.globalAlpha = 0.45;
-        lctx.drawImage(getSprite(team, p.id, facing, frame), sx - 6, sy - SPR_H);
+        var sprite = getSprite(team, p.id, facing, frame);
+        if (p.diving || p.down) {
+          // laid out flat: a dive in progress, or the defender getting back up after a miss
+          lctx.save();
+          lctx.translate(sx, sy);
+          lctx.rotate(facing * Math.PI / 2);
+          lctx.drawImage(sprite, -DRAW_W / 2, -DRAW_H, DRAW_W, DRAW_H);
+          lctx.restore();
+        } else {
+          lctx.drawImage(sprite, sx - DRAW_W / 2, sy - DRAW_H - (p.jumping ? 5 : 0), DRAW_W, DRAW_H);
+        }
         lctx.globalAlpha = 1;
-        if (routeColors && routeColors[p.id]) drawRouteTag(p.id, routeColors[p.id], sx, sy + 3);
+        if (routeColors && routeColors[p.id]) drawRouteTag(p.id, routeColors[p.id], sx, sy + 4);
         if (heldBy && p.id === heldBy) {
-          lctx.drawImage(IMG_BALL_A, facing > 0 ? sx + 2 : sx - 9, sy - 10);
+          lctx.drawImage(IMG_BALL_A, facing > 0 ? sx + BALL_DX - 3 : sx - BALL_DX - 4, sy - BALL_DY);
           drewHeld = true;
         }
       }
@@ -546,7 +590,7 @@
       }
       // arrow over controlled player / edge indicator
       if (ctrl) {
-        var ax = Math.round(ctrl.x * PPY) + ox, ay = Math.round(ctrl.y * PPY) + oy - SPR_H - 7 - (((now / 250) | 0) % 2);
+        var ax = Math.round(ctrl.x * PPY) + ox, ay = Math.round(ctrl.y * PPY) + oy - DRAW_H - 7 - (((now / 250) | 0) % 2);
         var minY = topInsetLo + 2;
         if (ax < 4 || ax > bufW - 4 || ay < minY || ay > bufH - 8) {
           ax = Math.max(6, Math.min(bufW - 10, ax));
@@ -564,7 +608,7 @@
         for (i = 0; i < ps.length; i++) {
           var rp = ps[i];
           if (rp.side !== 'off' || !(rp.id === 'WR1' || rp.id === 'WR2' || rp.id === 'TE' || rp.id === 'RB')) continue;
-          var rx = Math.round(rp.x * PPY) + ox, ry = Math.round(rp.y * PPY) + oy - 9;
+          var rx = Math.round(rp.x * PPY) + ox, ry = Math.round(rp.y * PPY) + oy - 13;
           var top = topInsetLo + 1;
           if (rx >= 0 && rx <= bufW && ry >= top && ry <= bufH) continue;
           var exx = Math.max(4, Math.min(bufW - 5, rx)), eyy = Math.max(top + 3, Math.min(bufH - 4, ry));
@@ -609,9 +653,7 @@
     var sx = (w - padX * 2) / (max - min), sy = (h - padY * 2) / FW;
     function x(yards) { return padX + (yards - min) * sx; }
     function y(yards) { return padY + yards * sy; }
-    function color(path) {
-      return offense ? ROUTE_COLORS[path.id] : { zone: '#7ecbff', man: '#e4b9ff', rush: '#ffb36d' }[path.kind];
-    }
+    function color(path) { return pathColor(path, offense); }
 
     c.clearRect(0, 0, w, h);
     c.fillStyle = '#214937';
@@ -764,6 +806,11 @@
     return colors;
   }
 
+  // Draw an art image scaled by DECOR_K around a foot point: (ax, ay) is where (cx, cy) of the art lands.
+  function drawScaled(img, cx, cy, ax, ay) {
+    lctx.drawImage(img, cx - Math.round(ax * DECOR_K), cy - Math.round(ay * DECOR_K), Math.round(img.width * DECOR_K), Math.round(img.height * DECOR_K));
+  }
+
   function drawRouteTag(id, color, x, y) {
     var width = textWidth(id, 1);
     var left = x - Math.floor(width / 2);
@@ -850,6 +897,7 @@
     setTopInset: setTopInset,
     draw: draw,
     drawPlayDiagram: drawPlayDiagram,
+    pathColor: pathColor,
     drawKickDiagram: drawKickDiagram,
     screenToField: screenToField,
     fieldToScreen: fieldToScreen,

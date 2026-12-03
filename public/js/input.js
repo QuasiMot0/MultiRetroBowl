@@ -5,6 +5,8 @@
   var FW = 53.3;
   var MOVE_INTERVAL = 50;          // ms  (~20 move msgs / s max)
   var JUKE_COOLDOWN = 2000;        // ms (visual only, sim enforces)
+  var DIVE_COOLDOWN = 2400;
+  var JUMP_COOLDOWN = 1600;
 
   var canvas = null;
   var opts = null;                 // { send(msg), getView(), myTeam(), onTap() }
@@ -16,7 +18,7 @@
   var movingId = null;
   var lastPhase = null;
   var touchedThisPlay = false;
-  var jukeAt = -1e9;
+  var jukeAt = -1e9, diveAt = -1e9, jumpAt = -1e9;
   var tmp = { x: 0, y: 0 };
 
   var aim = { active: false, qx: 0, qy: 0, tx: 0, ty: 0, valid: false, pull: 0, lock: null, lx: 0, ly: 0 };
@@ -25,8 +27,8 @@
   var selectedDefender = null, selectHoldUntil = 0;
   var stick = { zone: null, el: null, thumb: null, id: null, x: 0, y: 0, speed: 0, originX: 0, originY: 0, radius: 0, available: false };
 
-  var btn = { juke: null, sw: null, kick: null };
-  var vis = { juke: null, sw: null, kick: null, cool: null };
+  var btn = { juke: null, sw: null, kick: null, tackle: null };
+  var vis = { juke: null, sw: null, kick: null, tackle: null, cool: null, tackleCool: null, tackleAir: null };
 
   function send(msg) { if (opts && opts.send) opts.send(msg); }
   function view() { return opts && opts.getView ? opts.getView() : null; }
@@ -373,6 +375,22 @@
     jukeAt = performance.now();
   }
 
+  /** Defense: lunge at the carrier, or leap at the catch point while a pass is in the air. */
+  function doTackle() {
+    var s = view();
+    if (!s || s.paused || s.phase !== 'live' || isOffense(s) || !s.ball) return;
+    var now = performance.now();
+    if (s.ball.state === 'air') {
+      if (now - jumpAt < JUMP_COOLDOWN) return;
+      send({ t: 'jump' });
+      jumpAt = now;
+    } else if (s.ball.state === 'held') {
+      if (now - diveAt < DIVE_COOLDOWN) return;
+      send({ t: 'dive' });
+      diveAt = now;
+    }
+  }
+
   function selectDefender(id) {
     send({ t: 'select', id: id });
     selectedDefender = id;
@@ -438,7 +456,7 @@
     } else if ((e.code === 'Space' || e.key === ' ') && (s.phase === 'live' || s.phase === 'kick')) {
       e.preventDefault();
       if (e.repeat) return;
-      if (s.phase === 'kick') doKick(); else if (isOffense(s)) doJuke(); else doSwitch();
+      if (s.phase === 'kick') doKick(); else if (isOffense(s)) doJuke(); else doTackle();
     } else if (e.repeat) return;
     else if (e.key === 'Shift') {
       doSwitch();
@@ -468,10 +486,12 @@
     btn.juke = document.getElementById('btnJuke');
     btn.sw = document.getElementById('btnSwitch');
     btn.kick = document.getElementById('btnKick');
+    btn.tackle = document.getElementById('btnTackle');
     bindStick();
     bindButton(btn.juke, doJuke);
     bindButton(btn.sw, doSwitch);
     bindButton(btn.kick, doKick);
+    bindButton(btn.tackle, doTackle);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', cancel);
@@ -580,10 +600,19 @@
     }
     var showSwitch = !!(inGame && s && !off && (ph === 'live' || ph === 'presnap'));
     var showKick = !!(inGame && s && off && ph === 'kick');
+    var showTackle = !!(inGame && s && !off && ph === 'live');
+    var air = !!(s && s.ball && s.ball.state === 'air');
     setVis('stick', stick.zone, !!(s && inGame && !s.paused && (ph === 'presnap' || ph === 'live')));
     setVis('juke', btn.juke, showJuke);
     setVis('sw', btn.sw, showSwitch);
     setVis('kick', btn.kick, showKick);
+    setVis('tackle', btn.tackle, showTackle);
+    if (btn.tackle && showTackle) {
+      if (vis.tackleAir !== air) { vis.tackleAir = air; btn.tackle.textContent = air ? 'JUMP' : 'DIVE'; }
+      var tnow = performance.now();
+      var tcool = tnow - (air ? jumpAt : diveAt) < (air ? JUMP_COOLDOWN : DIVE_COOLDOWN);
+      if (vis.tackleCool !== tcool) { vis.tackleCool = tcool; btn.tackle.classList.toggle('cool', tcool); }
+    }
     var cool = performance.now() - jukeAt < JUKE_COOLDOWN;
     if (btn.juke && vis.cool !== cool) { vis.cool = cool; btn.juke.classList.toggle('cool', cool); }
   }
@@ -597,7 +626,7 @@
     lastSendT = -Infinity;
     lastPhase = null;
     touchedThisPlay = false;
-    jukeAt = -1e9;
+    jukeAt = diveAt = jumpAt = -1e9;
   }
 
   window.Input = {

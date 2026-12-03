@@ -369,3 +369,188 @@ test('analog movement sets a fraction of top speed and clamps the input', () => 
     assert.ok(Math.abs(qb.vx - expected) < 0.01);
   }
 });
+
+test('no run call guarantees four yards against any defense', () => {
+  const runs = ['run', 'dive', 'sweep'];
+  for (const play of runs) {
+    for (const defense of S.DEFENSE_PLAYS.map((d) => d.id)) {
+      let short = 0, stuffed = 0, n = 0;
+      for (let seed = 1; seed <= 64; seed++) {
+        const g = S.createGame({ humans: [true, true], seed });
+        S.input(g, 0, { t: 'pick', play });
+        S.input(g, 1, { t: 'pick', play: defense });
+        until(g, (x) => x.phase === 'live');
+        const start = g.ballOn, stuff = g.stuffId;
+        until(g, (x) => x.phase !== 'live');
+        const gain = gainOf(g, start, S.snapshot(g).events);
+        n++;
+        if (gain < 4) short++;
+        if (stuff && gain <= 2) stuffed++;
+      }
+      assert.ok(short > 0, `${play} vs ${defense} never gets stopped short of four yards (0/${n})`);
+      assert.ok(stuffed > 0, `${play} vs ${defense} is never stuffed at the line`);
+    }
+  }
+});
+
+test('a gap-shooting defender ends the run near the line, and the call is rolled each snap', () => {
+  const seen = new Set();
+  let stuffs = 0, n = 0;
+  for (let seed = 1; seed <= 96; seed++) {
+    const g = S.createGame({ humans: [true, true], seed });
+    S.input(g, 0, { t: 'pick', play: 'run' });
+    S.input(g, 1, { t: 'pick', play: 'man' });
+    until(g, (x) => x.phase === 'live');
+    const start = g.ballOn;
+    if (g.stuffId) { seen.add(g.stuffId); stuffs++; }
+    until(g, (x) => x.phase !== 'live');
+    if (g.stuffId) assert.ok(gainOf(g, start, S.snapshot(g).events) <= 3, 'a stuffed run stays short');
+    n++;
+  }
+  assert.ok(stuffs / n > 0.08 && stuffs / n < 0.45, `stuff rate ${stuffs}/${n}`);
+});
+
+test('dive: a defender who lunges reaches the carrier from farther away and a miss leaves him down', () => {
+  const g = S.createGame({ humans: [true, true], seed: 7 });
+  S.input(g, 0, { t: 'pick', play: 'dive' });
+  S.input(g, 1, { t: 'pick', play: 'zone' });
+  until(g, (x) => x.phase === 'live');
+  until(g, (x) => x.handedOff);
+  const me = P(g, g.userDefenderId), rb = P(g, 'RB');
+  S.input(g, 0, { t: 'move', x: 80, y: rb.y });
+  S.input(g, 1, { t: 'dive' });
+  assert.ok(me.diveT > 0, 'dive starts');
+  assert.ok(S.snapshot(g).players.find((p) => p.id === me.id).diving);
+  const cd = me.diveCd;
+  S.input(g, 1, { t: 'dive' });
+  assert.equal(me.diveCd, cd, 'cannot dive again while one is active');
+  // no one can lunge from the offense side, or while no one has the ball
+  const g2 = S.createGame({ humans: [true, true], seed: 7 });
+  S.input(g2, 0, { t: 'pick', play: 'slant' }); S.input(g2, 1, { t: 'pick', play: 'zone' });
+  until(g2, (x) => x.phase === 'live');
+  S.input(g2, 0, { t: 'dive' });
+  assert.equal(P(g2, g2.userDefenderId).diveT, 0, 'offense input does not dive the defender');
+  // after the lunge ends without a tackle he is on the ground
+  for (let i = 0; i < 20 && g.phase === 'live' && me.diveT > 0; i++) S.step(g, DT);
+  if (g.phase === 'live') {
+    assert.ok(me.diveRecT > 0, 'a missed dive leaves the defender recovering');
+    assert.ok(S.snapshot(g).players.find((p) => p.id === me.id).down);
+  }
+});
+
+test('dive: a juking carrier cannot be tackled by a lunge', () => {
+  const g = S.createGame({ humans: [true, true], seed: 11 });
+  S.input(g, 0, { t: 'pick', play: 'dive' });
+  S.input(g, 1, { t: 'pick', play: 'zone' });
+  until(g, (x) => x.phase === 'live');
+  until(g, (x) => x.handedOff);
+  const rb = P(g, 'RB'), me = P(g, g.userDefenderId);
+  rb.jukeT = 0.4; rb.jukeCd = 2;
+  me.x = rb.x + 1.5; me.y = rb.y; me.vx = me.vy = 0;
+  S.input(g, 1, { t: 'dive' });
+  S.step(g, DT);
+  assert.equal(g.phase, 'live', 'a dive at a juking runner misses');
+});
+
+test('jump: only works while the ball is in the air and makes the catch harder to complete', () => {
+  const g = S.createGame({ humans: [true, true], seed: 21 });
+  S.input(g, 0, { t: 'pick', play: 'slant' });
+  S.input(g, 1, { t: 'pick', play: 'zone' });
+  until(g, (x) => x.phase === 'live');
+  const me = P(g, g.userDefenderId);
+  S.input(g, 1, { t: 'jump' });
+  assert.equal(me.jumpT, 0, 'cannot jump before the ball is thrown');
+  S.input(g, 0, { t: 'throw', x: 50, y: 20 });
+  S.input(g, 1, { t: 'jump' });
+  assert.ok(me.jumpT > 0);
+  assert.ok(S.snapshot(g).players.find((p) => p.id === me.id).jumping);
+
+  // a receiver at the catch point with a defender a step and a half away
+  function completions(jump) {
+    let caught = 0;
+    for (let i = 0; i < 300; i++) {
+      const h = S.createGame({ humans: [true, true], seed: 500 + i });
+      S.input(h, 0, { t: 'pick', play: 'slant' }); S.input(h, 1, { t: 'pick', play: 'zone' });
+      until(h, (x) => x.phase === 'live');
+      S.input(h, 0, { t: 'throw', x: 50, y: 20 });
+      const d = P(h, h.userDefenderId), wr = P(h, 'WR1');
+      for (let k = 0; k < 400 && h.phase === 'live'; k++) {
+        for (const q of [d, wr]) { q.vx = q.vy = 0; }
+        d.x = 51.5; d.y = 20; wr.x = 50; wr.y = 20;
+        // leap as the ball arrives: the jump only lasts half a second
+        if (jump && h.ball.state === 'air' && h.ball.airT >= h.ball.dur - 0.3 && !d.jumpT && !d.jumpCd) S.input(h, 1, { t: 'jump' });
+        S.step(h, DT);
+      }
+      if (S.snapshot(h).events.includes('catch')) caught++;
+    }
+    return caught / 300;
+  }
+  const without = completions(false), with_ = completions(true);
+  assert.ok(without - with_ >= 0.08, `jumping lowers completions: ${without.toFixed(2)} without vs ${with_.toFixed(2)} with`);
+});
+
+test('auto-switch: the human defender hands off to the teammate who reaches the throw first', () => {
+  let switched = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const g = S.createGame({ humans: [true, true], seed });
+    S.input(g, 0, { t: 'pick', play: 'slant' });
+    S.input(g, 1, { t: 'pick', play: 'zone' });
+    until(g, (x) => x.phase === 'live');
+    const before = g.userDefenderId;
+    S.input(g, 0, { t: 'throw', x: 40, y: P(g, 'WR2').y });
+    assert.equal(g.userDefenderId, before, 'the throw itself does not change the defender');
+    S.step(g, DT);
+    const spot = { x: g.ball.tx, y: g.ball.ty };
+    const me = P(g, g.userDefenderId);
+    for (const d of defs(g)) {
+      if (d === me || d.id === 'DL1' || d.id === 'DL2') continue;
+      assert.ok(Math.hypot(me.x - spot.x, me.y - spot.y) / S.playerSpeed(me.id) <=
+        Math.hypot(d.x - spot.x, d.y - spot.y) / S.playerSpeed(d.id) + 0.36 + 1e-6, 'control sits with the closest defender');
+    }
+    if (g.userDefenderId !== before) switched++;
+  }
+  assert.ok(switched > 0, 'the defender switches at least once');
+});
+
+test('the CPU defense calls the new Prevent and Corner Blitz', () => {
+  const seen = new Set();
+  for (let seed = 1; seed <= 1500; seed++) {
+    const g = S.createGame({ humans: [true, false], seed });
+    seen.add(g.picks[1]);
+  }
+  assert.ok(seen.has('cbblitz'), 'CPU calls Corner Blitz');
+  assert.ok(seen.has('prevent'), 'CPU calls Prevent');
+});
+
+test('a runner in the open field is not whistled dead at the 12-second cutoff', () => {
+  // these seeds used to end "Gain of 70, Whistle" with the runner on the opponent's 5-10 yard line
+  const defenses = ['man', 'zone', 'quarters', 'blitz'];
+  let longRuns = 0;
+  for (const seed of [35, 52, 68, 71, 87, 95, 98, 100, 110]) {
+    const g = S.createGame({ humans: [false, false], seed });
+    g.picks[0] = 'slant';
+    g.picks[1] = defenses[seed % 4];
+    until(g, (x) => x.phase === 'live');
+    until(g, (x) => x.phase !== 'live');
+    assert.ok(!/Whistle/.test(g.sub), `seed ${seed}: ${g.message} / ${g.sub}`);
+    if (g.liveT > 12) longRuns++;
+  }
+  assert.ok(longRuns > 0, 'the scenario still has plays that run past 12 seconds');
+});
+
+test('a stalled play is still whistled dead at the cutoff', () => {
+  const g = S.createGame({ humans: [true, true], seed: 3 });
+  S.input(g, 0, { t: 'pick', play: 'run' });
+  S.input(g, 1, { t: 'pick', play: 'zone' });
+  until(g, (x) => x.phase === 'live');
+  until(g, (x) => x.handedOff);
+  const rb = P(g, 'RB');
+  for (let i = 0; i < 20000 && g.phase === 'live'; i++) {
+    // a carrier standing still with the defense held off
+    for (const d of defs(g)) { d.x = 5; d.y = 5; d.vx = d.vy = 0; d.hasTarget = true; d.tx = 5; d.ty = 5; }
+    rb.vx = rb.vy = 0; rb.x = 40; rb.y = 26; rb.hasTarget = true; rb.tx = 40; rb.ty = 26;
+    S.step(g, DT);
+  }
+  assert.notEqual(g.phase, 'live');
+  assert.ok(g.liveT >= 12 && g.liveT < 13, `stalled play ended at ${g.liveT}`);
+});

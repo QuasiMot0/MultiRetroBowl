@@ -634,7 +634,9 @@
         case 'throw': Sound.whoosh(); break;
         case 'catch': Sound.catch(); break;
         case 'incomplete': Sound.incomplete(); break;
-        case 'juke': Sound.swish(); break;
+        case 'juke':
+        case 'dive':
+        case 'jump': Sound.swish(); break;
         case 'first_down': Sound.first(); break;
         case 'tackle':
           Sound.thud(); vibrate(40); Render.shake(3);
@@ -704,6 +706,7 @@
       var p = bp[i];
       var o = interpPlayers[i] || (interpPlayers[i] = {});
       o.id = p.id; o.side = p.side; o.carrier = p.carrier; o.juking = p.juking;
+      o.diving = p.diving; o.jumping = p.jumping; o.down = p.down;
       o.vx = p.vx; o.vy = p.vy;
       var q = null;
       if (ap) {
@@ -794,9 +797,9 @@
     var steering = st.active && st.id === id;
     if (steering) {
       var runSpeed = (Sim && Sim.playerSpeed(id)) || 6;
-      var spd = runSpeed * st.speed * (vp.juking ? 1.35 : 1);
+      var spd = runSpeed * st.speed * (vp.juking ? 1.35 : (vp.diving ? 1.4 : (vp.down ? 0.4 : 1)));
       if (Sim && Sim.steer) {
-        var accel = runSpeed / (off ? Sim.HUMAN_ACCEL_TIME : Sim.DEFENDER_ACCEL_TIME) * (vp.juking ? 2 : 1);
+        var accel = runSpeed / (off ? Sim.HUMAN_ACCEL_TIME : Sim.DEFENDER_ACCEL_TIME) * (vp.juking || vp.diving ? 2 : 1);
         Sim.steer(pred, st.x, st.y, spd, accel, dt, 0.3);
       } else {
         var dx = st.x - pred.x, dy = st.y - pred.y, d = Math.hypot(dx, dy);
@@ -872,6 +875,25 @@
     return paths;
   }
 
+  // One colored chip per player on the diagram: who he is and what he does on this call.
+  function fillLegend(paths, offense) {
+    var box = el.pcLegend;
+    box.textContent = '';
+    paths.forEach(function (path) {
+      var chip = document.createElement('span');
+      chip.className = 'pc-chip';
+      var dot = document.createElement('i');
+      dot.style.background = Render.pathColor(path, offense);
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(path.id + ' ' + (path.label || path.kind)));
+      box.appendChild(chip);
+    });
+    var note = document.createElement('span');
+    note.className = 'pc-chip note';
+    note.textContent = offense ? 'Solid = route or run · Dashed = block' : 'Blue = zone · Purple = man · Orange = rush';
+    box.appendChild(note);
+  }
+
   function showPlayPreview(card, play, offense) {
     var s = S.view;
     if (!canPickPlay(s)) return;
@@ -880,9 +902,9 @@
     setText(el.pcPreviewName, play.name);
     setText(el.pcDescription, play.desc);
     setShown(el.pcLegend, !play.fourthOnly);
-    setText(el.pcLegend, offense ? 'Solid routes and runs · Dashed blocks' : 'Blue zones · Purple man coverage · Orange rush');
+    fillLegend(paths, offense);
     var assignments = paths.map(function (path) {
-      return path.id + ' ' + (path.target ? 'covers ' + path.target : path.kind);
+      return path.id + ' ' + (path.label || path.kind);
     }).join(', ');
     el.pcDiagram.setAttribute('aria-label', play.name + '. ' + (assignments || play.desc));
     setShown(el.pcPreview, true);
@@ -960,6 +982,7 @@
       frag.appendChild(card);
     });
     setClass(el.pcCards, 'two-cards', plays.length === 2);
+    setClass(el.pcCards, 'four-cards', plays.length === 4);
     el.pcCards.innerHTML = '';
     el.pcCards.appendChild(frag);
     el.pcCards.scrollTop = 0;
@@ -1105,7 +1128,7 @@
       if (off) {
         if (Input.canThrow(s)) hint = touch ? 'THUMBSTICK TO MOVE · DRAG BACK & RELEASE TO THROW' : 'WASD TO MOVE · DRAG BACK & RELEASE TO THROW';
         else if (Input.controlledCarrier(s)) hint = touch ? 'THUMBSTICK TO RUN · JUKE BEFORE CONTACT' : 'WASD TO RUN · SPACE TO JUKE';
-      } else hint = touch ? 'THUMBSTICK TO MOVE · TAP A DEFENDER TO SWITCH' : 'WASD TO MOVE · SHIFT TO SWITCH';
+      } else hint = touch ? 'THUMBSTICK TO MOVE · DIVE TO TACKLE · TAP A DEFENDER TO SWITCH' : 'WASD TO MOVE · SPACE TO DIVE · SHIFT TO SWITCH';
     } else if (ph === 'kick') {
       hint = off ? 'TAP KICK WHEN THE NEEDLE IS IN THE GREEN' : 'OPPONENT IS KICKING...';
     } else if (ph === 'presnap' && !off) {

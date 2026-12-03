@@ -259,3 +259,31 @@ test('aim cancels after the QB crosses the line, while touch steering survives t
   assert.equal(c.input.steer.id, 'RB');
   assert.deepEqual(c.messages.map((m) => m.t), ['move', 'move']);
 });
+
+test('on defense Space dives at the carrier, or jumps while a pass is in the air, with a cooldown', () => {
+  const c = controls();
+  c.view.possession = 1;
+  c.key('keydown', 'Space', { key: ' ' });
+  assert.deepEqual(c.messages, [{ t: 'dive' }]);
+  c.key('keydown', 'Space', { key: ' ' });
+  assert.equal(c.messages.length, 1, 'a second dive inside the cooldown is not sent');
+  Object.assign(c.view.ball, { state: 'air', tx: 60, ty: 25 });
+  c.key('keydown', 'Space', { key: ' ' });
+  assert.deepEqual(c.messages.at(-1), { t: 'jump' });
+  c.view.ball.state = 'dead';
+  c.view.phase = 'result';
+  c.key('keydown', 'Space', { key: ' ' });
+  assert.equal(c.messages.length, 2, 'no action once the play is over');
+});
+
+test('Space still jukes on offense and Shift still switches on defense', () => {
+  const c = controls();
+  c.view.ball.holder = c.view.controlledOffId = 'RB';
+  c.view.players.push({ id: 'RB', side: 'off', x: 30, y: 22 });
+  c.key('keydown', 'Space', { key: ' ' });
+  assert.deepEqual(c.messages, [{ t: 'juke' }]);
+  const d = controls();
+  d.view.possession = 1;
+  d.key('keydown', 'ShiftLeft', { key: 'Shift' });
+  assert.equal(d.messages.at(-1).t, 'select');
+});

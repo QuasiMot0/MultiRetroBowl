@@ -5,7 +5,16 @@ A retro pixel-art, 7-on-7 American football game for phones. Play a friend head-
 
 ## Run it
 
-Requires Node.js 18+.
+Requires Node.js 18+. The quickest way is the start script. It checks Node, installs dependencies the first time, picks a free port, opens the game in your browser, and prints the address to use on phones:
+
+```bash
+./start.sh                # port 3000 (or the next free port)
+./start.sh 4000           # a specific port
+./start.sh --no-open      # do not open a browser tab
+./start.sh --test         # run the tests instead
+```
+
+Or run it by hand:
 
 ```bash
 npm install
@@ -40,10 +49,12 @@ Tip: on iOS use Share → "Add to Home Screen" (Android: menu → "Add to Home s
 
 ## Controls
 
-Choose a play category to see its diagrams. Tap a card to call the play, or hold it for a labeled preview. On a keyboard, focus the card and press **P** to preview it.
+Choose a play category to see its diagrams. Tap a card to call the play, or hold it for a labeled preview that lists every receiver's route or every defender's assignment. On a keyboard, focus the card and press **P** to preview it.
 
 - **Touch** — Start the thumbstick anywhere in the left quarter of the screen on offense or defense. Push it farther to move faster. Drag back and release to its right with a second finger to pass, or tap a defender to switch on defense.
-- **Keyboard and mouse** — Use **WASD** to move. Hold the left mouse button, drag back, and release to pass. Use **Space** to juke, switch defenders, or kick, depending on the play. **Shift** also switches defenders.
+- **Keyboard and mouse** — Use **WASD** to move. Hold the left mouse button, drag back, and release to pass. Use **Space** to juke, dive or jump on defense, or kick, depending on the play. **Shift** switches defenders.
+
+On defense, **DIVE** (or **Space**) lunges at the ball carrier with extra reach. A juke beats it, and a miss leaves your defender on the ground for a moment. While a pass is in the air the button becomes **JUMP**, which extends your reach at the catch point if you time it as the ball arrives. Control moves to the closest defender on its own when the ball is thrown, caught, or handed off, and you can still tap a defender or press **SWITCH** to choose.
 
 On offense, each route arrow matches the color of the player's tag. WR1 is pink, WR2 is cyan, TE is lavender, and RB is gold. Dashes show where a player runs before blocking.
 

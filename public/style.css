@@ -271,6 +271,10 @@ canvas#game {
   padding: 4px 4px 7px;
 }
 .pc-cards.two-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 570px; }
+/* four calls share one row so none sits below the fold on a short landscape screen */
+.pc-cards.four-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(8px, 1.6vw, 16px); }
+.pc-cards.four-cards .card { gap: 9px; padding: 8px; }
+.pc-cards.four-cards .card .nm { font-size: 10px; }
 .card {
   display: flex;
   flex-direction: column;
@@ -313,7 +317,10 @@ canvas#game {
 }
 .pc-preview-name { font-size: 13px; color: var(--yellow); margin-bottom: 7px; text-transform: uppercase; }
 .pc-preview canvas { display: block; width: 100%; height: auto; max-height: 50vh; object-fit: contain; }
-.pc-legend { margin-top: 7px; font-size: 8px; line-height: 1.6; }
+.pc-legend { margin-top: 7px; font-size: 8px; line-height: 1.6; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; }
+.pc-chip { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pc-chip i { display: inline-block; width: 8px; height: 8px; border: 1px solid #000; }
+.pc-chip.note { flex-basis: 100%; justify-content: center; color: var(--dim); }
 .pc-description { color: #cfd5f3; margin: 9px auto 0; max-width: 46ch; font-size: 8px; line-height: 1.7; }
 .pc-waiting { margin-top: 12px; text-align: center; font-size: 10px; line-height: 2; text-shadow: 2px 2px 0 #000; }
 #pcPicked { color: #7dff9a; }
@@ -373,6 +380,7 @@ canvas#game {
   text-shadow: 2px 2px 0 #000;
 }
 #btnSwitch { background: rgba(44,110,224,0.85); }
+#btnTackle { right: calc(var(--sar) + 120px); background: rgba(216,55,43,0.85); }
 #btnKick { width: 116px; height: 116px; font-size: 15px; background: rgba(42,157,69,0.92); animation: pulse 0.8s ease-in-out infinite; }
 .ctl.pressed { transform: translateY(4px); box-shadow: 0 1px 0 #000; }
 .ctl.cool { opacity: 0.4; }
@@ -577,6 +585,7 @@ input.txt.code { font-size: 28px; text-align: center; letter-spacing: 10px; }
   .card { gap: 9px; padding: 8px; }
   .card .nm { font-size: 10px; }
   .ctl { width: 76px; height: 76px; }
+  #btnTackle { right: calc(var(--sar) + 108px); }
   #btnKick { width: 100px; height: 100px; }
   #hud { font-size: 9px; }
   .team .score { font-size: 15px; }
@@ -591,5 +600,5 @@ input.txt.code { font-size: 28px; text-align: center; letter-spacing: 10px; }
   .pc-category { padding: 6px 7px; font-size: 8px; }
 }
 @media (max-width: 400px) {
-  .pc-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pc-cards, .pc-cards.four-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
